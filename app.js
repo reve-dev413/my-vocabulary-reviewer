@@ -77,15 +77,24 @@ let ACTIVE_BOOK = null;
 // 当前词书下的 topic 列表：调度器 / 统计 / 计数一律只认它
 let ACTIVE_KNOWLEDGE = [];
 
+// 当前词书是否带「优先级」考点（v1.26.0：四六级救命词这类大规模词表）。
+// 只有带 topic.priority 的考点才参与优先级调度与分批；其他词书该值为 false，
+// 调度器 / 准备页 / 计数全部走原逻辑，行为逐位不变。
+let ACTIVE_HAS_PRIORITY = false;
+
 function resolveActiveBook() {
   const all = bookList();
   let found = all[0];
   for (let i = 0; i < all.length; i++) if (all[i].id === activeBookId) found = all[i];
   ACTIVE_BOOK = found;
   activeBookId = found.id;
-  if (!BOOKS.list.length) { ACTIVE_KNOWLEDGE = KNOWLEDGE; return; }  // 旧库：不过滤
+  if (!BOOKS.list.length) { ACTIVE_KNOWLEDGE = KNOWLEDGE; ACTIVE_HAS_PRIORITY = false; return; }  // 旧库：不过滤
   const set = found.topicSet;
   ACTIVE_KNOWLEDGE = KNOWLEDGE.filter((t) => set.has(t.id));
+  ACTIVE_HAS_PRIORITY = false;
+  for (let i = 0; i < ACTIVE_KNOWLEDGE.length; i++) {
+    if (typeof ACTIVE_KNOWLEDGE[i].priority === "number") { ACTIVE_HAS_PRIORITY = true; break; }
+  }
 }
 resolveActiveBook();
 
@@ -412,6 +421,23 @@ function applyReview(st, grade, now, itemId) {
 // 规则：到期(或新卡) → 按急迫度排序 → 两轮轮转，每个主题每轮最多 1 张
 //       → 同一主题一轮最多出现 2 张，且两张之间必然隔着其他主题。
 
+// ---------- 3.0 优先级调度（v1.26.0）----------
+// 背景：四六级救命词是 4200+ 词的覆盖型词表，表内自带档位
+//   B 尽量会拼写 / C 认个大概 / D 低优先级。
+// 边界（重要）：优先级**只作用于调度**——决定「这一轮取哪些、什么顺序」。
+//   记忆算法（PDM_CONFIG / applyReview）、到期的判定（getDueList）、
+//   状态结构（reviewer-state-v1）一行未改。
+// 生效范围：只有带 topic.priority 的考点参与；其他词书无该字段 → 行为完全不变。
+//   priority 值：1 = B（最高）· 2 = C · 3 = D（最低）；topic.boost = 听力高频，同档内优先。
+const PRIORITY_CONFIG = {
+  maxNewPerSession: 60,   // 一轮最多引入的新卡数（只对带 priority 的考点生效）
+  boostFirst: true,       // 同档内「听力高频」排前
+};
+
+function prioOf(topic) {
+  return topic && typeof topic.priority === "number" ? topic.priority : null;
+}
+
 function getDueList() {
   const now = Date.now();
   const due = [];
@@ -454,8 +480,21 @@ function buildReviewQueue(source) {
   const due = source || getDueList();
   if (due.length === 0) return [];
 
-  // 急迫度排序：新卡最前，其余按到期时间（越早越急）
+  // 急迫度排序。
+  // v1.26.0：两侧都是带 priority 的考点时，先比档位（小 = 高），同档再比听力高频，
+  // 最后才比到期时间；其余情况（含无 priority 的旧词书）沿用原「到期时间升序」，
+  // 依赖 sort 稳定性保持原顺序 → 旧词书行为逐位不变。
   due.sort((a, b) => {
+    const pa = prioOf(a.topic);
+    const pb = prioOf(b.topic);
+    if (pa !== null && pb !== null) {
+      if (pa !== pb) return pa - pb;
+      if (PRIORITY_CONFIG.boostFirst) {
+        const ba = a.topic.boost ? 1 : 0;
+        const bb = b.topic.boost ? 1 : 0;
+        if (ba !== bb) return bb - ba;
+      }
+    }
     const ta = a.st ? a.st.nextReview : 0;
     const tb = b.st ? b.st.nextReview : 0;
     return ta - tb;
@@ -480,7 +519,28 @@ function buildReviewQueue(source) {
       if (list && list.length) queue.push(list.shift());
     }
   }
-  return queue;
+
+  // v1.26.0 新卡分批：带 priority 的队列里，一轮最多引入 maxNewPerSession 张新卡。
+  // 不截断的话 4200+ 新卡会一次灌满队列，人做不完、也看不出优先级。
+  // 已到期的复习卡不设上限（与旧行为一致），排在所有新卡之后。
+  let hasPriority = false;
+  for (let i = 0; i < due.length; i++) {
+    if (prioOf(due[i].topic) !== null) { hasPriority = true; break; }
+  }
+  if (!hasPriority) return queue;
+
+  const cap = PRIORITY_CONFIG.maxNewPerSession;
+  let newTaken = 0;
+  const capped = [];
+  for (let i = 0; i < queue.length; i++) {
+    const d = queue[i];
+    if (!d.st) {
+      if (newTaken >= cap) continue;
+      newTaken++;
+    }
+    capped.push(d);
+  }
+  return capped;
 }
 
 // ---------- 3.5 富文本渲染（**…** 标红） ----------
@@ -613,8 +673,21 @@ function showNotice(text) {
 }
 
 function refreshReadyView() {
-  const dueCount = getDueList().length;
-  document.getElementById("dueCount").textContent = dueCount;
+  const dueCountEl = document.getElementById("dueCount");
+  const labelEl = document.getElementById("dueLabel");
+  if (ACTIVE_HAS_PRIORITY) {
+    // 带优先级的词表：显示「本轮实际张数」（受 maxNewPerSession 分批），
+    // 而不是 4000+ 的总到期数——后者对用户没有行动意义。
+    dueCountEl.textContent = buildReviewQueue().length;
+    if (labelEl) labelEl.textContent = "本轮：";
+    renderPriorityLine();
+  } else {
+    // 旧词书：保持原语义（今日待复习 = 此刻到期数，含新词）
+    dueCountEl.textContent = getDueList().length;
+    if (labelEl) labelEl.textContent = "今日待复习：";
+    const line = document.getElementById("prioLine");
+    if (line) line.classList.add("hidden");
+  }
   document.getElementById("readyView").classList.remove("hidden");
   document.getElementById("recallView").classList.add("hidden");
   document.getElementById("gradeView").classList.add("hidden");
@@ -624,6 +697,23 @@ function refreshReadyView() {
   document.body.classList.remove("reviewing");
   updateBackBtn();
   renderBookBar();
+}
+
+// 准备页的优先级摘要（v1.26.0）：只在带 priority 的词书显示
+function renderPriorityLine() {
+  const line = document.getElementById("prioLine");
+  if (!line) return;
+  let b = 0, c = 0, d = 0;
+  for (let i = 0; i < ACTIVE_KNOWLEDGE.length; i++) {
+    const p = prioOf(ACTIVE_KNOWLEDGE[i]);
+    if (p === null) continue;
+    if (p === 1) b++;
+    else if (p === 2) c++;
+    else d++;
+  }
+  line.textContent = "B " + b + " · C " + c + " · D " + d +
+    " ｜ 每轮 " + PRIORITY_CONFIG.maxNewPerSession + " 张，B → C → D";
+  line.classList.remove("hidden");
 }
 
 // ---------- 3.1.5 词书 UI（v1.25.0）----------

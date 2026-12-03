@@ -252,6 +252,8 @@
   .btn-plain { background: var(--btn-plain-bg); color: var(--text); border: 1px solid var(--btn-border); }
   .hidden { display: none; }
   .count { font-size: 16px; color: var(--count-text); margin: 12px 0 24px; }
+  /* 准备页优先级摘要（v1.26.0）：只在带 priority 的词书（四六级救命词）出现 */
+  .prio-line { font-size: 12px; color: var(--sub-text); line-height: 1.7; margin: -14px auto 22px; max-width: 320px; }
   .progress { font-size: 13px; color: var(--progress-text); margin-bottom: 10px; }
   footer { margin-top: 16px; font-size: 12px; color: var(--footer-text); }
 
@@ -992,7 +994,8 @@
 <div class="card">
   <!-- 准备状态 -->
   <div id="readyView">
-    <div class="count">今日待复习：<span id="dueCount">0</span> 项</div>
+    <div class="count"><span id="dueLabel">今日待复习：</span><span id="dueCount">0</span> 项</div>
+    <div class="prio-line hidden" id="prioLine"></div>
   </div>
 
   <!-- 复习状态：回忆 -->
@@ -1228,7 +1231,7 @@
 
 <footer>
   <div>纯本地运行 · 数据只保存在你的浏览器中 · 记得定期「导出进度」</div>
-  <div>v1.25.18</div>
+  <div>v1.25.19</div>
 </footer>
 
 <!-- 数据来源：knowledge-studio 母数据产物（由 tools/build_web_data.py 生成）；旧 knowledge.js 保留不引用 -->
