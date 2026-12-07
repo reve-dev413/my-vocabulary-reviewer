@@ -11,6 +11,9 @@
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="manifest.json">
+<!-- 数据包 4.2MB，是启动关键路径：preload 让浏览器在解析到 script 标签前就开始下载，
+     与 defer 配合（同 URL 会复用同一请求），省一段发现延迟。 -->
+<link rel="preload" href="knowledge-studio/web/build/data.js" as="script">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" href="icon-192.png">
 <style>
@@ -1057,8 +1060,8 @@
           <path class="md-seg seg-remember" id="segRemember" data-grade="记得" d=""></path>
           <path class="md-seg seg-easy" id="segEasy" data-grade="简单" d=""></path>
         </svg>
-        <img class="md-ham md-ham-light" src="hamster-md-light.png" alt="">
-        <img class="md-ham md-ham-dark" src="hamster-md-dark.png" alt="">
+        <img class="md-ham md-ham-light" src="hamster-md-light.png" alt="" loading="lazy" decoding="async">
+        <img class="md-ham md-ham-dark" src="hamster-md-dark.png" alt="" loading="lazy" decoding="async">
       </div>
       <div class="md-tip" id="mdTip"></div>
       <div class="done-legend">
@@ -1231,17 +1234,20 @@
 
 <footer>
   <div>纯本地运行 · 数据只保存在你的浏览器中 · 记得定期「导出进度」</div>
-  <div>v1.25.20</div>
+  <div>v1.25.21</div>
 </footer>
 
 <!-- 数据来源：knowledge-studio 母数据产物（由 tools/build_web_data.py 生成）；旧 knowledge.js 保留不引用 -->
-<script src="knowledge-studio/web/build/data.js"></script>
-<script src="sync.js"></script>
-<script src="state-safety.js"></script>
-<script src="stats.js"></script>
-<script src="app.js"></script>
-<script src="cloud-sync.js"></script>
-<script src="update.js"></script>
+<!-- ★ 全部加 defer（2026-12-07 启动优化）：data.js 有 4.4MB，同步 script 会阻塞首屏
+     渲染与 HTML 解析；defer 后浏览器可先画出页面骨架，脚本按原顺序在 DOM 就绪后执行，
+     依赖关系（data.js → app.js）不变。 -->
+<script defer src="knowledge-studio/web/build/data.js"></script>
+<script defer src="sync.js"></script>
+<script defer src="state-safety.js"></script>
+<script defer src="stats.js"></script>
+<script defer src="app.js"></script>
+<script defer src="cloud-sync.js"></script>
+<script defer src="update.js"></script>
 <script>
 // 注册 Service Worker（PWA 主屏 / 离线支持）。
 // 仅 HTTPS 或 localhost 下注册；双击 index.html（file://）时静默跳过，不影响使用。
