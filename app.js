@@ -675,19 +675,34 @@ function showNotice(text) {
 function refreshReadyView() {
   const dueCountEl = document.getElementById("dueCount");
   const labelEl = document.getElementById("dueLabel");
+  const splitLine = document.getElementById("dueSplitLine");
   if (ACTIVE_HAS_PRIORITY) {
     // 带优先级的词表：显示「本轮实际张数」（受 maxNewPerSession 分批），
     // 而不是 4000+ 的总到期数——后者对用户没有行动意义。
     dueCountEl.textContent = buildReviewQueue().length;
     if (labelEl) labelEl.textContent = "本轮：";
     renderPriorityLine();
+    if (splitLine) splitLine.classList.add("hidden");
   } else {
-    // 旧词书：保持原语义（今日待复习 = 此刻到期数，含新词）
-    dueCountEl.textContent = getDueList().length;
-    if (labelEl) labelEl.textContent = "今日待复习：";
+    // 旧词书（v1.26.1）：显示「本轮实际安排数」= buildReviewQueue().length，
+    // 与开始后看到的「第 1 / N 项」一致；与总到期数的差额用一行说明，避免像漏题。
+    const dueTotal = getDueList().length;
+    const queueLen = buildReviewQueue().length;
+    dueCountEl.textContent = queueLen;
+    if (labelEl) labelEl.textContent = "本轮安排：";
     const line = document.getElementById("prioLine");
     if (line) line.classList.add("hidden");
+    if (splitLine) {
+      const extra = dueTotal - queueLen;
+      if (extra > 0) {
+        splitLine.textContent = "今日共 " + dueTotal + " 项到期 · 另有 " + extra + " 项将在下一轮安排（同一主题短时间不重复）";
+        splitLine.classList.remove("hidden");
+      } else {
+        splitLine.classList.add("hidden");
+      }
+    }
   }
+  renderBackupLine();   // v1.26.1：首页显示上次备份时间 / 未备份提示
   document.getElementById("readyView").classList.remove("hidden");
   document.getElementById("recallView").classList.add("hidden");
   document.getElementById("gradeView").classList.add("hidden");
@@ -819,8 +834,30 @@ function startEarlySession(n) {
   }
 }
 
+// 本轮数量选择（v1.26.1）：正常复习队列超过阈值时，先让用户选本轮做多少项。
+// ★ 只截取 buildReviewQueue() 结果的前 N 项；剩余项保持到期，下一轮照常排。
+// ★ 不碰 PDM / getDueList / buildReviewQueue / 状态结构 / 新词会话（startNewWordsSession）。
+const SESSION_PICK_CONFIG = { threshold: 60 };   // 队列 > 60 才询问；≤ 60 直接开始，不增加步骤
+let sessionPendingTotal = 0;
+
 function startSession() {
-  queue = buildReviewQueue();
+  const full = buildReviewQueue();
+  if (full.length > SESSION_PICK_CONFIG.threshold) {
+    openSessionPicker(full.length);
+    return;
+  }
+  queue = full;
+  sessionMode = "normal";
+  beginSession();
+}
+
+// 取当前队列前 n 项开始（数量选择确认后调用）。n 越界时收敛到 [1, full.length]。
+function startNormalSession(n) {
+  const full = buildReviewQueue();
+  if (full.length === 0) { queue = []; sessionMode = "normal"; beginSession(); return; }
+  const num = Math.floor(Number(n));
+  const take = Math.max(1, Math.min(isFinite(num) ? num : full.length, full.length));
+  queue = full.slice(0, take);
   sessionMode = "normal";
   beginSession();
 }
@@ -1203,7 +1240,6 @@ function applyDoneCtaWeights() {
 function renderDoneSession() {
   const el = (id) => document.getElementById(id);
   renderDoneCommon(sessionMode === "early" ? "提前复习完成！" : "本轮复习完成！");
-
   // 本轮回顾卡：项数 / 用时 / 四档分布
   el("doneRecap").classList.remove("hidden");
   countUp(el("doneItems"), sessionStats.done, 600);
@@ -1218,11 +1254,11 @@ function renderDoneSession() {
   const g = sessionStats.grades;
   renderMasteryDonut(g);
 
-  // 轮转上限留下的到期项：说明留到下一轮（沿用旧版文案口径）
+  // 剩余到期项（v1.26.1）：可能是轮转上限暂留、也可能是本轮按所选数量先做了一部分。
   const dueLeft = getDueList().length;
   const note = el("doneNote");
   if (dueLeft > 0) {
-    note.textContent = "还有 " + dueLeft + " 项已到期，为避免同一主题短时间重复，留到下一轮再安排。";
+    note.textContent = "还有 " + dueLeft + " 项已到期，点「继续复习」可进入下一轮。";
     note.classList.remove("hidden");
   } else {
     note.classList.add("hidden");
@@ -1410,6 +1446,58 @@ function bindMasteryDonutHover() {
   }, true);
 }
 
+// ---------- 5.4 备份状态（v1.26.1） ----------
+// 记录最近一次「成功备份」的时间与方式（导出文件 / 上传云端），显示在首页准备态。
+// 只写本机 localStorage 的独立键，不进入 reviewer-state-v1，不参与 PDM / 导入导出 / 云同步。
+const BACKUP_STATUS_KEY = "reviewer-backup-status-v1";
+
+function readBackupStatus() {
+  try {
+    const raw = localStorage.getItem(BACKUP_STATUS_KEY);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (!o || typeof o.lastAt !== "number" || !isFinite(o.lastAt)) return null;
+    return o;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 备份成功后调用（导出：app.js；上传云端：cloud-sync.js）。写失败不影响备份本身。
+function markBackupDone(kind) {
+  try {
+    localStorage.setItem(BACKUP_STATUS_KEY, JSON.stringify({ lastAt: Date.now(), kind: kind }));
+  } catch (e) { /* 忽略 */ }
+  renderBackupLine();
+}
+
+// 时间显示：今天 17:52 / 昨天 09:10 / 12月13日 21:40 / 跨年 2025年12月31日 21:40
+function formatBackupTime(ts) {
+  const d = new Date(ts);
+  const now = new Date();
+  const hm = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const thatStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((dayStart - thatStart) / MS_DAY);
+  if (diffDays === 0) return "今天 " + hm;
+  if (diffDays === 1) return "昨天 " + hm;
+  const md = (d.getMonth() + 1) + "月" + d.getDate() + "日";
+  return (d.getFullYear() === now.getFullYear() ? md : d.getFullYear() + "年" + md) + " " + hm;
+}
+
+function renderBackupLine() {
+  const el = document.getElementById("backupLine");
+  if (!el) return;
+  const st = readBackupStatus();
+  if (!st) {
+    el.textContent = "上次备份：未备份 · 可在「更多」里导出进度或上传云端";
+  } else {
+    const label = st.kind === "cloud" ? "云端备份" : "导出文件";
+    el.textContent = "上次备份：" + formatBackupTime(st.lastAt) + "（" + label + "）";
+  }
+  el.classList.remove("hidden");
+}
+
 // ---------- 5. 备份（导出 / 导入；格式与合并逻辑见 sync.js） ----------
 
 // 导出：生成 reviewer-backup.json（{version, timestamp, reviewState, settings}）
@@ -1421,6 +1509,7 @@ function exportBackup() {
   a.download = "reviewer-backup.json";
   a.click();
   URL.revokeObjectURL(a.href);
+  markBackupDone("export");
 }
 
 // 导入：解析备份文本（自动兼容旧格式）→ 弹窗选择「合并 / 覆盖 / 取消」。
@@ -1648,6 +1737,67 @@ function confirmEarlyCount(n) {
   startEarlySession(num);
 }
 
+// ---------- 5.6b 本轮数量选择（v1.26.1） ----------
+// 复用 .picker-* 视觉；快捷数量 10/20/40/全部 定义在 index.html 的 .option[data-session-n] 上。
+// ★ 数字只表示「本次处理多少项」，不是 PDM 参数，不进入任何记忆计算。
+function openSessionPicker(total) {
+  const box = document.getElementById("sessionPicker");
+  if (!box) { startNormalSession(total); return; }        // 兜底：弹层缺失时按全量开始
+  sessionPendingTotal = total;
+  box.querySelectorAll(".option[data-session-n]").forEach((btn) => {
+    const raw = btn.dataset.sessionN;
+    if (raw === "all") {
+      btn.textContent = "全部 " + total + " 项";
+      btn.disabled = false;
+      btn.classList.remove("is-disabled");
+    } else {
+      const n = parseInt(raw, 10);
+      const usable = n < total;                            // 等于/超过 total 由「全部」覆盖
+      btn.disabled = !usable;
+      btn.classList.toggle("is-disabled", !usable);
+    }
+  });
+  const hint = document.getElementById("sessionPickerHint");
+  if (hint) {
+    hint.textContent = "本轮共 " + total + " 项可排。选择这次先做多少项，其余留到下一轮；已评价的内容会立即保存，可随时退出。";
+  }
+  const custom = document.getElementById("sessionCustomInput");
+  if (custom) {
+    custom.value = "";
+    custom.max = String(total);
+    custom.placeholder = "自定义（1–" + total + "）";
+  }
+  const err = document.getElementById("sessionPickerErr");
+  if (err) err.classList.add("hidden");
+  box.classList.remove("hidden");
+  document.body.classList.add("picker-open");
+}
+
+function closeSessionPicker() {
+  const box = document.getElementById("sessionPicker");
+  if (box) box.classList.add("hidden");
+  document.body.classList.remove("picker-open");
+}
+
+function isSessionPickerOpen() {
+  const box = document.getElementById("sessionPicker");
+  return !!box && !box.classList.contains("hidden");
+}
+
+// 确认数量 → 取当前队列前 n 项开始。非法输入就地报错，不进入会话；超过总数按总数开始。
+function confirmSessionCount(n) {
+  const total = sessionPendingTotal;
+  const err = document.getElementById("sessionPickerErr");
+  let num = Number(n);
+  if (!isFinite(num) || Math.floor(num) !== num || num < 1) {
+    if (err) { err.textContent = "请输入 1 到 " + total + " 之间的整数。"; err.classList.remove("hidden"); }
+    return;
+  }
+  if (num > total) num = total;                           // 超过本轮总数：按实际最大值处理
+  closeSessionPicker();
+  startNormalSession(num);
+}
+
 // ---------- 6. 事件绑定与启动 ----------
 
 // ===== 顶栏「更多」收纳菜单（v1.19.0） =====
@@ -1687,7 +1837,9 @@ document.addEventListener("keydown", function (e) {
 });
 // 数量选择弹层：Esc 关闭（与「更多」菜单同一交互约定）
 document.addEventListener("keydown", function (e) {
-  if ((e.key === "Escape" || e.key === "Esc") && isEarlyPickerOpen()) closeEarlyPicker();
+  if (e.key !== "Escape" && e.key !== "Esc") return;
+  if (isEarlyPickerOpen()) closeEarlyPicker();
+  else if (isSessionPickerOpen()) closeSessionPicker();
 });
 
 document.getElementById("startBtn").addEventListener("click", startSession);
@@ -1716,6 +1868,22 @@ document.getElementById("earlyCustomInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); confirmEarlyCount(e.target.value); }
 });
 document.getElementById("earlyCancelBtn").addEventListener("click", closeEarlyPicker);
+// 本轮数量选择（v1.26.1）：快捷数量 → 确认数量 → startNormalSession(n)
+document.querySelectorAll(".option[data-session-n]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    const raw = btn.dataset.sessionN;
+    confirmSessionCount(raw === "all" ? sessionPendingTotal : parseInt(raw, 10));
+  });
+});
+document.getElementById("sessionCustomOk").addEventListener("click", () => {
+  const input = document.getElementById("sessionCustomInput");
+  confirmSessionCount(input ? input.value : "");
+});
+document.getElementById("sessionCustomInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); confirmSessionCount(e.target.value); }
+});
+document.getElementById("sessionCancelBtn").addEventListener("click", closeSessionPicker);
 document.getElementById("judgeLeftBtn").addEventListener("click", () => judgeChoose(0));
 document.getElementById("judgeRightBtn").addEventListener("click", () => judgeChoose(1));
 document.getElementById("judgeNextBtn").addEventListener("click", judgeNext);
@@ -1757,7 +1925,7 @@ document.addEventListener("keydown", (e) => {
 const GRADE_KEYMAP = { "1": "忘记", "2": "困难", "3": "记得", "4": "简单" };
 function keyLayerBlocked() {
   if (animating) return true;
-  const overlays = ["statsView", "importModal", "tokenModal", "earlyPicker", "moreMenu", "bookPicker"];
+  const overlays = ["statsView", "importModal", "tokenModal", "earlyPicker", "sessionPicker", "moreMenu", "bookPicker"];
   for (let i = 0; i < overlays.length; i++) {
     const node = document.getElementById(overlays[i]);
     if (node && !node.classList.contains("hidden")) return true;   // 浮层在手，数字键不抢评价

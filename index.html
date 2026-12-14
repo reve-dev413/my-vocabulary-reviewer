@@ -257,15 +257,13 @@
   .count { font-size: 16px; color: var(--count-text); margin: 12px 0 24px; }
   /* 准备页优先级摘要（v1.26.0）：只在带 priority 的词书（四六级救命词）出现 */
   .prio-line { font-size: 12px; color: var(--sub-text); line-height: 1.7; margin: -14px auto 22px; max-width: 320px; }
+  /* 备份状态行（v1.26.1）：首页准备态显示「上次备份：未备份 / 时间（方式）」 */
+  .backup-line { font-size: 12px; color: var(--faint-text); line-height: 1.6; margin: -8px auto 0; max-width: 320px; }
   .progress { font-size: 13px; color: var(--progress-text); margin-bottom: 10px; }
   footer { margin-top: 16px; font-size: 12px; color: var(--footer-text); }
 
-  /* ===== 复习完成屏（v1.18.0）：仓鼠庆祝 + 本轮回顾 + 到期预告 + 三级出口 ===== */
-  /* 仓鼠图标为透明底白脸（hamster-clear.png）：深色模式直接落在卡片上；
-     浅色模式垫一层深色圆，保证白脸可见。 */
-  .done-ham { position: relative; width: 96px; height: 96px; margin: 0 auto 14px; animation: donePop .5s cubic-bezier(.2,1.5,.4,1) both; }
-  .done-ham img { width: 96px; height: 96px; display: block; }
-  [data-theme="light"] .done-ham img { background: #1d1d1f; border-radius: 50%; padding: 12px; }
+  /* ===== 复习完成屏（v1.18.0）：本轮回顾 + 到期预告 + 三级出口 =====
+     v1.26.1（2026-12-14 用户明确）：去掉完成屏顶部的仓鼠庆祝图。 */
   .done-title { font-size: 20px; font-weight: 600; }
   .done-sub { font-size: 13px; color: var(--sub-text); margin-top: 6px; }
   .done-recap { background: var(--tag-bg); border-radius: 14px; padding: 14px 16px; margin-top: 16px; }
@@ -360,7 +358,6 @@
   .done-cta-secondary { background: var(--btn-plain-bg); border: 1px solid var(--btn-border); color: var(--text); }
   .done-cta-text { background: transparent; border: none; color: var(--faint-text); font-size: 14px; min-height: 36px; }
   .done-fade { animation: doneFadeUp .4s both; }
-  @keyframes donePop { from { transform: scale(0); opacity: 0; } to { transform: scale(1); opacity: 1; } }
   @keyframes doneFadeUp { from { transform: translateY(10px); opacity: 0; } to { transform: none; opacity: 1; } }
   @keyframes doneGrow { from { width: 0; } }
 
@@ -999,6 +996,8 @@
   <div id="readyView">
     <div class="count"><span id="dueLabel">今日待复习：</span><span id="dueCount">0</span> 项</div>
     <div class="prio-line hidden" id="prioLine"></div>
+    <div class="prio-line hidden" id="dueSplitLine"></div>
+    <div class="backup-line hidden" id="backupLine"></div>
   </div>
 
   <!-- 复习状态：回忆 -->
@@ -1039,9 +1038,6 @@
 
   <!-- 完成状态（v1.18.0）：session = 一轮复习刚结束；idle = 当前无待复习 -->
   <div id="doneView" class="hidden">
-    <div class="done-ham">
-      <img src="hamster-clear.png" alt="仓鼠">
-    </div>
     <div class="done-title done-fade" id="doneTitle" style="animation-delay:.15s">本轮复习完成！</div>
     <div class="done-sub done-fade hidden" id="doneSub" style="animation-delay:.25s"></div>
     <div class="done-recap done-fade hidden" id="doneRecap" style="animation-delay:.35s">
@@ -1106,6 +1102,27 @@
       </div>
       <div class="picker-err hidden" id="earlyPickerErr"></div>
       <button class="btn btn-plain" id="earlyCancelBtn">取消</button>
+    </div>
+  </div>
+
+  <!-- 本轮数量选择弹层（v1.26.1）：待复习整轮超过阈值时，先选本轮做多少项；
+       复用提前复习的 .picker-* 视觉语言，不引入新样式。 -->
+  <div id="sessionPicker" class="picker-overlay hidden" role="dialog" aria-modal="true" aria-label="选择本轮数量">
+    <div class="picker-box">
+      <div class="picker-title">本轮做多少项？</div>
+      <div class="picker-hint" id="sessionPickerHint"></div>
+      <div class="picker-options">
+        <button class="option option-full" data-session-n="10">10 项</button>
+        <button class="option option-full" data-session-n="20">20 项</button>
+        <button class="option option-full" data-session-n="40">40 项</button>
+        <button class="option option-full" data-session-n="all">全部</button>
+      </div>
+      <div class="picker-custom">
+        <input type="number" id="sessionCustomInput" class="picker-input" min="1" step="1" placeholder="自定义">
+        <button class="btn btn-primary" id="sessionCustomOk">开始</button>
+      </div>
+      <div class="picker-err hidden" id="sessionPickerErr"></div>
+      <button class="btn btn-plain" id="sessionCancelBtn">先不开始</button>
     </div>
   </div>
 
@@ -1233,8 +1250,8 @@
 </div>
 
 <footer>
-  <div>纯本地运行 · 数据只保存在你的浏览器中 · 记得定期「导出进度」</div>
-  <div>v1.25.25</div>
+  <div>默认仅保存在本机浏览器 · 可手动导出进度或启用云备份</div>
+  <div>v1.25.27</div>
 </footer>
 
 <!-- 数据来源：knowledge-studio 母数据产物（由 tools/build_web_data.py 生成）；旧 knowledge.js 保留不引用 -->

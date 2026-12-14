@@ -215,6 +215,8 @@
         if (!gist || !gist.id) return; // 请求失败已提示过
         // 4. 保存 gist-id，以后恢复直接用
         try { localStorage.setItem(GIST_ID_KEY, gist.id); } catch (e) { /* 忽略 */ }
+        // v1.26.1：记录「上次备份」（首页准备态显示时间与方式）
+        try { if (typeof window.markBackupDone === "function") window.markBackupDone("cloud"); } catch (e) { /* 忽略 */ }
         alert("云端备份成功，已背 " + Sync.countLearned(backup.reviewState) + " 词 ✅\n已保存为私有 Gist，可在其他设备点「从云端恢复」取回。");
       });
     }).catch(function (err) {
